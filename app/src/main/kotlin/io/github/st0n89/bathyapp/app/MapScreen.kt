@@ -929,11 +929,15 @@ private fun SlicePreview(sl: FdtdSlice, modifier: Modifier = Modifier) {
 
         // shot + receivers
         val totalM = (n - 1) * sl.dx
-        val pxShot = (w * (sl.shotXm / totalM).toFloat()).coerceIn(0f, w)
-        val pyShot = (sl.shotDepthM.toFloat() * zScale).coerceIn(0f, h)
-        drawCircle(MarkerShot, radius = 6f, center = Offset(pxShot, pyShot))
-        drawCircle(Color.White, radius = 6f, center = Offset(pxShot, pyShot), style = Stroke(width = 2f))
-        drawText("Q", pxShot - 5f, pyShot - 10f, 11.dp.toPx(), Color.White)
+        // shotXm is -1 while only a planning preview exists (A-B line, nothing
+        // placed): drawing it would put a phantom source at the left edge.
+        if (sl.shotXm >= 0.0) {
+            val pxShot = (w * (sl.shotXm / totalM).toFloat()).coerceIn(0f, w)
+            val pyShot = (sl.shotDepthM.toFloat() * zScale).coerceIn(0f, h)
+            drawCircle(MarkerShot, radius = 6f, center = Offset(pxShot, pyShot))
+            drawCircle(Color.White, radius = 6f, center = Offset(pxShot, pyShot), style = Stroke(width = 2f))
+            drawText("Q", pxShot - 5f, pyShot - 10f, 11.dp.toPx(), Color.White)
+        }
         for ((k, rx) in sl.recXm.withIndex()) {
             val x = (w * (rx / totalM).toFloat()).coerceIn(0f, w)
             val y = (sl.recDepthM[k].toFloat() * zScale).coerceIn(0f, h)
