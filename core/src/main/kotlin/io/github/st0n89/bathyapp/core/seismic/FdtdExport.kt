@@ -200,17 +200,30 @@ object FdtdExport {
             require(!e.isNaN() && e < 0) { "$what is on land or outside the loaded grid (elevation ${if (e.isNaN()) "NaN" else e} m)" }
             return -e.toDouble()
         }
+        // Deepest legal node: 1 m above the seafloor, never below it. The old
+        // form (coerceAtLeast(2.0) on the upper bound) silently accepted nodes
+        // below the seafloor wherever the water was shallower than 3 m.
+        fun assertDepth(depthM: Double, waterM: Double, what: String) {
+            val maxD = waterM - 1.0
+            val waterTxt = "%.1f".format(waterM)
+            if (maxD < 1.0) {
+                throw IllegalArgumentException(
+                    "$what: water is only $waterTxt m deep, too shallow for a node 1 m above the seafloor"
+                )
+            }
+            require(depthM >= 1.0 && depthM <= maxD) {
+                val depthTxt = "%.1f".format(depthM)
+                val maxTxt = "%.1f".format(maxD)
+                "$what depth $depthTxt m outside the water column (1..$maxTxt m of $waterTxt m water)"
+            }
+        }
         if (shot != null) {
             val shotDepthMax = assertWater(shot.lon, shot.lat, "source")
-            require(shot.depthM in 1.0..(shotDepthMax - 1.0).coerceAtLeast(2.0)) {
-                "source depth ${shot.depthM} m outside the water column (0..${shotDepthMax} m)"
-            }
+            assertDepth(shot.depthM, shotDepthMax, "source")
         }
         for ((i, r) in receivers.withIndex()) {
             val d = assertWater(r.lon, r.lat, "receiver ${i + 1}")
-            require(r.depthM in 1.0..(d - 1.0).coerceAtLeast(2.0)) {
-                "receiver ${i + 1} depth ${r.depthM} m outside the water column (0..${d} m)"
-            }
+            assertDepth(r.depthM, d, "receiver ${i + 1}")
         }
 
         // ---- slice frame: shot -> far receiver, or A -> B ----------------
@@ -357,8 +370,11 @@ object FdtdExport {
             }
             require(sx0 in sl.margin..(d.xmax - sl.margin)) { "source framing failed" }
             sourceX = sx0
-            ix = (sx0 / d.dx).toInt() + 1
-            iz = (shot.depthM / d.dz).toInt() + 1
+            // round, like the receiver indices in source.jl (the header states
+            // Int(round(x / dx)) + 1); truncation put the source up to one cell
+            // off its own written coordinate.
+            ix = Math.round(sx0 / d.dx).toInt() + 1
+            iz = Math.round(shot.depthM / d.dz).toInt() + 1
         } else {
             sourceX = null
             ix = null
@@ -369,7 +385,7 @@ object FdtdExport {
         val recX = DoubleArray(receivers.size)
         for (i in receivers.indices) {
             recX[i] = sl.margin + (along[i] - xStart)
-            val rix = (recX[i] / d.dx).toInt() + 1
+            val rix = Math.round(recX[i] / d.dx).toInt() + 1
             require(rix in PML_CELLS..(d.nx - PML_CELLS)) {
                 "receiver ${i + 1} framing failed (ix $rix outside ${PML_CELLS}..${d.nx - PML_CELLS})"
             }
