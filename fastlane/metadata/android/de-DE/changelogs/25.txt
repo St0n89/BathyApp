@@ -1,0 +1,14 @@
+0.15.2
+
+- Globus: die optionale Satellitenschicht zeigt keinen Saum mehr am westlichen
+  und nördlichen Rand (Halbpixel-Fehler beim Mischen der Überlagerung).
+- Satellitenkacheln: eine abgeschnittene Cache-Datei wird verworfen, statt die
+  Region dauerhaft leer zu lassen.
+- Satellitenkacheln: das Aufräumen des Caches läuft alle paar Schreibvorgänge
+  statt bei jeder Kachel über das ganze Verzeichnis.
+- Survey-Export: Quelle und Receiver werden gleich gerundet, der Quellknoten
+  sitzt also auf der Koordinate, die in source.jl steht.
+- Survey-Export: in weniger als 3 m Wassertiefe wird eine Quelle oder ein
+  Receiver unter dem Meeresboden abgelehnt statt still akzeptiert.
+- 2D-Schnitt: kein Geister-Marker für eine Quelle, die es in der Vorschau noch
+  nicht gibt.
