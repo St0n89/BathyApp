@@ -351,8 +351,29 @@ class FdtdExportTest {
         assertEquals(s.shotXm, doubleVar(srcOf(r), "source_x"), 1e-6)
         assertEquals(s.recXm[0], arrayTokens(srcOf(r), "receiver_x")[0], 1e-6)
         assertTrue("env must mention the profile", envOf(r).contains("profile A ("))
-        // source x from the slice round-trips as the ix Int index
-        assertEquals((s.shotXm / s.dx).toInt() + 1, intVar(srcOf(r), "ix"))
+        // source x round-trips as the ix Int index: 1-based and rounded, like
+        // the receiver indices written into source.jl
+        assertEquals(s.shotXm / s.dx + 1.0, intVar(srcOf(r), "ix").toDouble(), 0.5)
+    }
+
+    @Test
+    fun shallowWaterRejectsNodesBelowTheSeafloor() {
+        // 2.5 m of water: the old guard clamped the maximum depth up to 2 m, so a
+        // node 2 m down sat 0.5 m BELOW the seafloor while the message claimed
+        // "0..2.5 m". It must be rejected instead.
+        val shallow = GeoGrid(20, 20, FloatArray(400) { -2.5f }, -0.1, -0.1, 0.1, 0.1)
+        try {
+            FdtdExport.build(
+                shallow,
+                SedGrid.empty(),
+                shot.copy(lon = 0.0, lat = 0.0, depthM = 2.0),
+                listOf(FdtdReceiver(0.02, 0.0, 1.0)),
+                "t",
+            )
+            throw AssertionError("a source below the seafloor must be rejected")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("outside the water column"))
+        }
     }
 
     @Test

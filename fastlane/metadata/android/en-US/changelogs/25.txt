@@ -1,0 +1,13 @@
+0.15.2
+
+- Globe: the online satellite layer no longer shows a fringe along its western
+  and northern edge (half-pixel blend error at the overlay border).
+- Satellite tiles: a truncated cache file is now dropped instead of leaving that
+  region blank forever.
+- Satellite tiles: cache trimming runs every few writes instead of rescanning the
+  whole cache directory for every tile.
+- Survey export: source and receiver indices use the same rounding, so the source
+  node sits on the coordinate written into source.jl.
+- Survey export: in water shallower than 3 m a source or receiver below the
+  seafloor is rejected instead of being accepted silently.
+- 2-D section: no phantom source marker in a planning preview that has no source.

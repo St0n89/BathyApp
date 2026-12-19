@@ -28,6 +28,9 @@ class EsriTileSource(context: Context) {
     private val mem = LruCache<String, IntArray>(MAX_MEM_TILES)
     private val diskLock = ReentrantLock()
 
+    /** Writes since the last LRU trim; guarded by [diskLock]. */
+    private var writesSinceTrim = 0
+
     /**
      * Decoded 256x256 ARGB tile or null. Blocking network access on cache miss.
      */
@@ -36,16 +39,20 @@ class EsriTileSource(context: Context) {
         mem.get(key)?.let { return it }
         val dir = File(appContext.cacheDir, DIR)
         val f = File(dir, "$z-$x-$y.jpg")
-        val bytes = if (f.isFile) {
-            try {
-                f.readBytes()
-            } catch (_: Exception) {
-                null
+        if (f.isFile) {
+            val px = readOrNull(f)?.let { decode(it) }
+            if (px != null) {
+                mem.put(key, px)
+                return px
             }
-        } else {
-            null
-        } ?: download(z, x, y)?.also { b -> saveToDisk(f, b) } ?: return null
+            // A truncated or corrupt file would decode to null forever, so the
+            // tile would stay blank even once the network is back: drop it and
+            // fetch a fresh copy below.
+            f.delete()
+        }
+        val bytes = download(z, x, y) ?: return null
         val px = decode(bytes) ?: return null
+        saveToDisk(f, bytes)
         mem.put(key, px)
         return px
     }
@@ -86,6 +93,12 @@ class EsriTileSource(context: Context) {
         }
     }
 
+    private fun readOrNull(f: File): ByteArray? = try {
+        f.readBytes()
+    } catch (_: Exception) {
+        null
+    }
+
     private fun saveToDisk(f: File, bytes: ByteArray) {
         diskLock.withLock {
             try {
@@ -94,7 +107,12 @@ class EsriTileSource(context: Context) {
                 f.delete()
                 f.writeBytes(bytes)
                 f.setLastModified(System.currentTimeMillis())
-                trimDisk(dir)
+                // Scanning the whole directory after every tile costs more than
+                // the download once the cache fills up; trim every few writes.
+                if (++writesSinceTrim >= TRIM_EVERY) {
+                    writesSinceTrim = 0
+                    trimDisk(dir)
+                }
             } catch (_: Exception) {
                 // cache writes are best-effort
             }
@@ -121,6 +139,7 @@ class EsriTileSource(context: Context) {
         const val DIR = "sat_tiles"
         const val MAX_MEM_TILES = 32
         const val MAX_DISK_BYTES = 300L * 1024 * 1024
+        const val TRIM_EVERY = 32
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 15_000
         const val USER_AGENT = "BathyApp/0.9 (Android; https://github.com/St0n89/BathyApp)"

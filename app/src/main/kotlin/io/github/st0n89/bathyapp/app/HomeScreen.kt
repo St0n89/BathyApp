@@ -81,6 +81,7 @@ import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -1173,8 +1174,10 @@ private fun sampleOverlayBilinear(ovl: TileOverlay, lon: Double, lat: Double): I
     val ox = ovl.toX(lon)
     val oy = ovl.toY(lat)
     if (ox < -0.5 || oy < -0.5 || ox > w - 0.5 || oy > h - 0.5) return 0
-    val x0 = ox.toInt().coerceIn(0, w - 1)
-    val y0 = oy.toInt().coerceIn(0, h - 1)
+    // floor, not truncation: ox/oy can be slightly negative at the west/north
+    // overlay edge, and toInt() would give x0 = 0 with a negative weight.
+    val x0 = floor(ox).toInt().coerceIn(0, w - 1)
+    val y0 = floor(oy).toInt().coerceIn(0, h - 1)
     val x1 = if (x0 + 1 <= w - 1) x0 + 1 else x0
     val y1 = if (y0 + 1 <= h - 1) y0 + 1 else y0
     val fx = ox - x0
