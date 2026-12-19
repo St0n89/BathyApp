@@ -43,13 +43,13 @@ Description: |-
 RepoType: git
 Repo: https://github.com/St0n89/BathyApp.git
 Builds:
-  - versionName: 0.15.1
-    versionCode: 24
-    commit: e2d728c4d0bbac8e548c3946960a1f7dcb5844c2
+  - versionName: 0.15.2
+    versionCode: 25
+    commit: f7d25a82bf1bf5b3cac1b919b26caea8a73fc3ef
     gradle:
       - yes
     output: app/build/outputs/apk/release/app-release.apk
 AutoUpdateMode: Version v%v
 UpdateCheckMode: Tags
-CurrentVersion: 0.15.1
-CurrentVersionCode: 24
+CurrentVersion: 0.15.2
+CurrentVersionCode: 25
