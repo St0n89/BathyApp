@@ -98,6 +98,7 @@ data class AppUiState(
     val recentAreas: List<SavedSituation> = emptyList(),
     val pinnedSituations: List<SavedSituation> = emptyList(),
     val lastSituation: SavedSituation? = null,
+    val reattachRequired: Boolean = false,
 )
 
 /** Handle to a local GEBCO-style NetCDF or GeoTIFF bathymetry file. */
@@ -228,6 +229,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * runs the normal load path. Stays on the map screen.
      */
     fun loadVisibleGrid(west: Double, south: Double, east: Double, north: Double) {
+        cancelPendingRestore()
         update {
             it.copy(
                 west = fmt(west), south = fmt(south),
@@ -242,10 +244,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Starts a task immediately when a grid exists, otherwise after the next grid load. */
     fun startTool(mode: MapMode) {
         val hasGrid = _state.value.grid != null
+        pendingSituation = null
         update {
             it.copy(
                 mapMode = mode,
                 screen = if (hasGrid) AppScreen.Map else AppScreen.Home,
+                reattachRequired = false,
                 error = null,
             )
         }
@@ -339,6 +343,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         update { it.copy(pinnedSituations = items) }
     }
 
+    fun cancelPendingRestore() {
+        pendingSituation = null
+        update { it.copy(reattachRequired = false) }
+    }
+
     fun continueLast() {
         _state.value.lastSituation?.let(::restoreSituation)
     }
@@ -375,17 +384,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 fdtdSliceNote = null,
                 fdtdPlan = null,
                 screen = AppScreen.Home,
+                reattachRequired = false,
                 error = null,
             )
         }
         if (situation.source == DataSource.LOCAL_FILE && !reuseLocal) {
             val raw = situation.localUri
             if (raw == null) {
-                pendingSituation = null
-                update { it.copy(error = "Reattach the local file for this saved situation") }
+                update {
+                    it.copy(
+                        reattachRequired = true,
+                        error = "Choose the local file to finish restoring ${situation.name}",
+                    )
+                }
                 return
             }
-            openLocalFileInternal(getApplication(), Uri.parse(raw), restoreAfterOpen = true)
+            openLocalFileInternal(getApplication<Application>(), Uri.parse(raw), restoreAfterOpen = true)
         } else {
             loadGrid()
         }
@@ -564,7 +578,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val parsed = parse(st)
         if (parsed.error != null) {
             pendingSituation = null
-            update { it.copy(error = parsed.error) }
+            update { it.copy(reattachRequired = false, error = parsed.error) }
             return
         }
         val bbox = parsed.bbox!!
@@ -594,7 +608,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 pendingSituation = null
                 _state.value = _state.value.copy(
                     loading = false, loadingNote = null, grid = grid, gridNote = note,
-                    screen = AppScreen.Map,
+                    screen = AppScreen.Map, reattachRequired = false,
                     mapMode = restore?.mode ?: _state.value.mapMode,
                     pointA = restore?.pointA?.copyOf(),
                     pointB = restore?.pointB?.copyOf(),
@@ -616,7 +630,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 pendingSituation = null
-                _state.value = _state.value.copy(loading = false, loadingNote = null, error = e.message ?: e.toString())
+                _state.value = _state.value.copy(
+                    loading = false,
+                    loadingNote = null,
+                    reattachRequired = false,
+                    error = e.message ?: e.toString(),
+                )
             }
         }
     }
@@ -670,8 +689,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- local files ----------------
 
     fun openLocalFile(context: Context, uri: Uri) {
-        pendingSituation = null
-        openLocalFileInternal(context, uri, restoreAfterOpen = false)
+        // A pending local restore turns the next document pick into a reattach.
+        openLocalFileInternal(context, uri, restoreAfterOpen = pendingSituation != null)
     }
 
     private fun openLocalFileInternal(context: Context, uri: Uri, restoreAfterOpen: Boolean) {
@@ -693,6 +712,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(
                     loading = false, localReady = true, localFileName = name, localInfo = info,
                     localUri = uri.toString(), source = DataSource.LOCAL_FILE,
+                    reattachRequired = false,
                     west = restore?.west ?: fmt(handle.west),
                     south = restore?.south ?: fmt(handle.south),
                     east = restore?.east ?: fmt(handle.east),
@@ -702,14 +722,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // Opening a document is a complete action: load it without a second tap.
                 withContext(Dispatchers.Main) { loadGrid() }
             } catch (e: Exception) {
-                if (restoreAfterOpen) pendingSituation = null
                 val prefix = if (restoreAfterOpen) {
-                    "Saved local file could not be reopened. Choose the file again. "
+                    "Saved local file could not be reopened. Choose the file again to finish restoring. "
                 } else {
                     ""
                 }
                 _state.value = _state.value.copy(
                     loading = false,
+                    reattachRequired = restoreAfterOpen,
                     error = prefix + (e.message ?: e.toString()),
                 )
             }

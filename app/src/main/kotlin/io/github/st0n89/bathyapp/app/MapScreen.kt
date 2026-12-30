@@ -999,11 +999,14 @@ private fun SurveySheet(
     }
 }
 
-private fun previewMissing(state: AppUiState): String = when {
-    state.fdtdSliceNote != null -> state.fdtdSliceNote!!
-    state.surveyPointA == null && state.shot == null && state.receivers.isEmpty() ->
-        "Draw a survey line or place a source and receivers to preview a section."
-    else -> "Preview is being calculated …"
+private fun previewMissing(state: AppUiState): String {
+    val hasLine = state.surveyPointA != null && state.surveyPointB != null
+    return when {
+        state.fdtdSliceNote != null -> state.fdtdSliceNote!!
+        !hasLine && state.shot == null && state.receivers.isEmpty() ->
+            "Draw a survey line or place a source and receivers to preview a section."
+        else -> "Preview is being calculated …"
+    }
 }
 
 private fun planChips(sl: FdtdSlice): String {
@@ -1289,6 +1292,7 @@ private fun SectionEditor(
                 }
                 Text("2D-Schnitt", style = MaterialTheme.typography.headlineMedium)
                 val note = curState.fdtdSliceNote
+                val hasLine = curState.surveyPointA != null && curState.surveyPointB != null
                 when {
                     note != null -> {
                         Text(
@@ -1312,7 +1316,7 @@ private fun SectionEditor(
                             Text(if (curState.surveyPointA == null) "Open survey map" else "Edit survey line")
                         }
                     }
-                    curState.surveyPointA == null && curState.shot == null && curState.receivers.isEmpty() -> {
+                    !hasLine && curState.shot == null && curState.receivers.isEmpty() -> {
                         Text(
                             "Draw a survey line or place a source and receivers. Sediment is only required for export.",
                             style = MaterialTheme.typography.bodyMedium,

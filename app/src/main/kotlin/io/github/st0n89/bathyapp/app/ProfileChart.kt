@@ -241,6 +241,9 @@ private fun LinkedLinePosition(
     modifier: Modifier = Modifier,
 ) {
     val lineColor = MaterialTheme.colorScheme.primary
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val endColor = MaterialTheme.colorScheme.tertiary
+    val selectedColor = MaterialTheme.colorScheme.error
     val labelColor = MaterialTheme.colorScheme.onSurface.toArgb()
     Canvas(modifier = modifier) {
         val originLon = pts.first().lon
@@ -270,15 +273,15 @@ private fun LinkedLinePosition(
 
         val a = at(0)
         val b = at(pts.lastIndex)
-        drawLine(MaterialTheme.colorScheme.onSurfaceVariant, a, b, strokeWidth = 3f, cap = StrokeCap.Round)
+        drawLine(axisColor, a, b, strokeWidth = 3f, cap = StrokeCap.Round)
         drawCircle(Color.White, radius = 8f, center = a)
         drawCircle(lineColor, radius = 5f, center = a)
         drawCircle(Color.White, radius = 8f, center = b)
-        drawCircle(MaterialTheme.colorScheme.tertiary, radius = 5f, center = b)
+        drawCircle(endColor, radius = 5f, center = b)
         selectedIndex?.let {
             val p = at(it)
             drawCircle(Color.White, radius = 9f, center = p)
-            drawCircle(MaterialTheme.colorScheme.error, radius = 5.5f, center = p)
+            drawCircle(selectedColor, radius = 5.5f, center = p)
         }
 
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {

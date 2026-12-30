@@ -851,6 +851,7 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
             state.lastSituation?.let { last ->
                 Button(
                     onClick = { vm.continueLast() },
+                    enabled = !state.loading,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -889,8 +890,9 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
             }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Open local file") }
+            ) { Text(if (state.reattachRequired) "Reattach local file" else "Open local file") }
             OutlinedButton(
                 onClick = {
                     situationName = vm.defaultSituationName()
@@ -909,6 +911,7 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                     ) {
                         OutlinedButton(
                             onClick = { vm.restoreSituation(situation) },
+                            enabled = !state.loading,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
@@ -934,6 +937,7 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                     ) {
                         TextButton(
                             onClick = { vm.restoreSituation(recent) },
+                            enabled = !state.loading,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
@@ -958,131 +962,146 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 Text(if (showAdvanced) "Hide advanced settings" else "Data, area, and resolution settings")
             }
             if (showAdvanced) {
-            Text("Advanced data and area settings", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = state.source == DataSource.EMODNET,
-                    onClick = { vm.setSource(DataSource.EMODNET) },
-                    label = { Text("EMODnet") },
-                )
-                FilterChip(
-                    selected = state.source == DataSource.GEBCO,
-                    onClick = { vm.setSource(DataSource.GEBCO) },
-                    label = { Text("GEBCO") },
-                )
-                FilterChip(
-                    selected = state.source == DataSource.LOCAL_FILE,
-                    onClick = { vm.setSource(DataSource.LOCAL_FILE) },
-                    label = { Text("Datei") },
-                )
-                FilterChip(
-                    selected = state.satelliteOnline,
-                    onClick = { vm.setSatelliteOnline(!state.satelliteOnline) },
-                    label = { Text("Satellit HD") },
-                )
-            }
+                Text("Advanced data and area settings", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = state.source == DataSource.EMODNET,
+                        onClick = { vm.setSource(DataSource.EMODNET) },
+                        label = { Text("EMODnet") },
+                    )
+                    FilterChip(
+                        selected = state.source == DataSource.GEBCO,
+                        onClick = { vm.setSource(DataSource.GEBCO) },
+                        label = { Text("GEBCO") },
+                    )
+                    FilterChip(
+                        selected = state.source == DataSource.LOCAL_FILE,
+                        onClick = { vm.setSource(DataSource.LOCAL_FILE) },
+                        label = { Text("Datei") },
+                    )
+                    FilterChip(
+                        selected = state.satelliteOnline,
+                        onClick = { vm.setSatelliteOnline(!state.satelliteOnline) },
+                        label = { Text("Satellit HD") },
+                    )
+                }
 
-            if (state.satelliteOnline) {
-                // Esri requires attribution while their imagery is displayed.
-                Text(
-                    (satStatus?.let { "$it · " } ?: "") + "Luftbild: ${EsriTileSource.ATTRIBUTION}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(
-                        alpha = if (satStatus != null) 0.95f else 0.55f
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                if (state.satelliteOnline) {
+                    // Esri requires attribution while their imagery is displayed.
+                    Text(
+                        (satStatus?.let { "$it · " } ?: "") + "Luftbild: ${EsriTileSource.ATTRIBUTION}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (satStatus != null) 0.95f else 0.55f
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-            when (state.source) {
-                DataSource.EMODNET -> {
-                    OutlinedButton(
-                        onClick = { vm.setCoverageIndex(state.coverageIndex + 1) },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                when (state.source) {
+                    DataSource.EMODNET -> {
+                        OutlinedButton(
+                            onClick = { vm.setCoverageIndex(state.coverageIndex + 1) },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                "Datensatz: ${EmodnetWcs.COVERAGES[state.coverageIndex].label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                        if (selCLat < 10.8 || selCLat > 84.6 || selCLon < -70.5 || selCLon > 43.0) {
+                            Text(
+                                "Mittelpunkt liegt außerhalb des EMODnet-Gebiets (Europa/Atlantik). Für Weltgebiete GEBCO wählen.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    DataSource.GEBCO -> Text(
+                        (state.gebcoInfo ?: "Weltweite Abdeckung, 15″: der Server schneidet das Gebiet zu."),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                    )
+                    DataSource.LOCAL_FILE -> {
+                        OutlinedButton(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        enabled = !state.loading,
                     ) {
-                        Text(
-                            "Datensatz: ${EmodnetWcs.COVERAGES[state.coverageIndex].label}",
+                            Text(
+                            if (state.reattachRequired) {
+                                "Reattach local file"
+                            } else if (state.localReady) {
+                                "Choose another file"
+                            } else {
+                                "Choose NetCDF/GeoTIFF"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
                         )
-                    }
-                    if (selCLat < 10.8 || selCLat > 84.6 || selCLon < -70.5 || selCLon > 43.0) {
-                        Text(
-                            "Mittelpunkt liegt außerhalb des EMODnet-Gebiets (Europa/Atlantik). Für Weltgebiete GEBCO wählen.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        }
+                        if (state.localInfo != null) {
+                            Text(state.localInfo!!, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                        }
                     }
                 }
-                DataSource.GEBCO -> Text(
-                    (state.gebcoInfo ?: "Weltweite Abdeckung, 15″: der Server schneidet das Gebiet zu."),
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 2,
-                )
-                DataSource.LOCAL_FILE -> {
-                    OutlinedButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                        Text(if (state.localReady) "Andere Datei wählen" else "NetCDF/GeoTIFF wählen", style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (state.localInfo != null) {
-                        Text(state.localInfo!!, style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                    }
+
+                // size slider (log scale)
+                val k = (spanLon / 6.0).coerceIn(K_MIN, K_MAX)
+                val sliderPos = ((log10(k) - log10(K_MIN)) / (log10(K_MAX) - log10(K_MIN))).toFloat()
+                val spanTxt = when {
+                    spanLon < 0.01 -> "%.4f°×%.4f°".format(spanLon, spanLat)
+                    spanLon < 1.0 -> "%.3f°×%.3f°".format(spanLon, spanLat)
+                    else -> "%.2f°×%.2f°".format(spanLon, spanLat)
                 }
-            }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Gebiet", style = MaterialTheme.typography.labelMedium)
+                    Slider(
+                        value = sliderPos,
+                        onValueChange = { p ->
+                            val kk = 10.0.pow(log10(K_MIN) + p * (log10(K_MAX) - log10(K_MIN)))
+                            vm.scaleSelection(kk)
+                        },
+                        onValueChangeFinished = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        spanTxt,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.size(width = 96.dp, height = 20.dp),
+                    )
+                }
 
-            // size slider (log scale)
-            val k = (spanLon / 6.0).coerceIn(K_MIN, K_MAX)
-            val sliderPos = ((log10(k) - log10(K_MIN)) / (log10(K_MAX) - log10(K_MIN))).toFloat()
-            val spanTxt = when {
-                spanLon < 0.01 -> "%.4f°×%.4f°".format(spanLon, spanLat)
-                spanLon < 1.0 -> "%.3f°×%.3f°".format(spanLon, spanLat)
-                else -> "%.2f°×%.2f°".format(spanLon, spanLat)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Gebiet", style = MaterialTheme.typography.labelMedium)
-                Slider(
-                    value = sliderPos,
-                    onValueChange = { p ->
-                        val kk = 10.0.pow(log10(K_MIN) + p * (log10(K_MAX) - log10(K_MIN)))
-                        vm.scaleSelection(kk)
-                    },
-                    onValueChangeFinished = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    spanTxt,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.size(width = 96.dp, height = 20.dp),
-                )
-            }
+                // resolution slider
+                val widthPx = state.widthPx.toIntOrNull() ?: 600
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Pixel", style = MaterialTheme.typography.labelMedium)
+                    Slider(
+                        value = widthPx.toFloat().coerceIn(100f, 2048f),
+                        onValueChange = { vm.setWidthPx(it.toInt().coerceIn(100, 2048).toString()) },
+                        onValueChangeFinished = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                        valueRange = 100f..2048f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "$widthPx px",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.size(width = 64.dp, height = 20.dp),
+                    )
+                }
 
-            // resolution slider
-            val widthPx = state.widthPx.toIntOrNull() ?: 600
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Pixel", style = MaterialTheme.typography.labelMedium)
-                Slider(
-                    value = widthPx.toFloat().coerceIn(100f, 2048f),
-                    onValueChange = { vm.setWidthPx(it.toInt().coerceIn(100, 2048).toString()) },
-                    onValueChangeFinished = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                    valueRange = 100f..2048f,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "$widthPx px",
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.size(width = 64.dp, height = 20.dp),
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = { vm.loadGrid() },
-                    enabled = !state.loading,
-                    modifier = Modifier.weight(1f),
-                ) { Text("Load grid") }
-                OutlinedButton(onClick = { showCoords = true }) { Text("Coordinates") }
-            }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = {
+                            vm.cancelPendingRestore()
+                            vm.loadGrid()
+                        },
+                        enabled = !state.loading,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Load grid") }
+                    OutlinedButton(onClick = { showCoords = true }) { Text("Coordinates") }
+                }
             }
             Spacer(Modifier.height(10.dp))
         }
