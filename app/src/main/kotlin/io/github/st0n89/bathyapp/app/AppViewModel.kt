@@ -2,6 +2,7 @@ package io.github.st0n89.bathyapp.app
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -66,6 +67,7 @@ data class AppUiState(
     val gridNote: String? = null,
     val localFileName: String? = null,
     val localInfo: String? = null,
+    val localUri: String? = null,
     val localReady: Boolean = false,
     val gebcoInfo: String? = null,
     /** Optional online high-resolution satellite layer on the globe (ESRI World Imagery). */
@@ -92,6 +94,10 @@ data class AppUiState(
     val fdtdPlan: FdtdExportPlan? = null,
     /** Fast 2-D section preview: corridor sampled at display resolution (export stays exact). */
     val fdtdFast: Boolean = true,
+    /** Local-only shortcuts; no account, sync, or remote storage. */
+    val recentAreas: List<SavedSituation> = emptyList(),
+    val pinnedSituations: List<SavedSituation> = emptyList(),
+    val lastSituation: SavedSituation? = null,
 )
 
 /** Handle to a local GEBCO-style NetCDF or GeoTIFF bathymetry file. */
@@ -156,6 +162,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val prefs = application.getSharedPreferences("bathyapp_prefs", Context.MODE_PRIVATE)
+    private val situationStore = SituationStore(prefs)
+
+    @Volatile
+    private var pendingSituation: SavedSituation? = null
 
     init {
         if (prefs.getBoolean(PREF_SATELLITE_ONLINE, false)) {
@@ -163,6 +173,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!prefs.getBoolean(PREF_FDTD_FAST, true)) {
             update { it.copy(fdtdFast = false) }
+        }
+        update {
+            it.copy(
+                recentAreas = situationStore.recents(),
+                pinnedSituations = situationStore.pinned(),
+                lastSituation = situationStore.last(),
+            )
         }
     }
 
@@ -200,7 +217,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setNorth(v: String) = update { it.copy(north = v) }
     fun setWidthPx(v: String) = update { it.copy(widthPx = v) }
 
-    fun goHome() = update { it.copy(screen = AppScreen.Home, error = null) }
+    fun goHome() {
+        persistLastSituation()
+        update { it.copy(screen = AppScreen.Home, error = null) }
+    }
 
     /**
      * Loads the currently visible map section (pan beyond the loaded grid):
@@ -230,6 +250,145 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (mode == MapMode.SECTION) scheduleFdtdSliceUpdate(0L)
+        persistLastSituation()
+    }
+
+    /** Human-readable default for a saved area or Continue last. */
+    fun defaultSituationName(): String {
+        val st = _state.value
+        return "${st.source.name}: ${st.west} to ${st.east} E, ${st.south} to ${st.north} N"
+    }
+
+    private fun captureSituation(
+        name: String = defaultSituationName(),
+        id: String = java.util.UUID.randomUUID().toString(),
+    ): SavedSituation {
+        val st = _state.value
+        return SavedSituation(
+            id = id,
+            name = name,
+            updatedAt = System.currentTimeMillis(),
+            source = st.source,
+            coverageIndex = st.coverageIndex,
+            west = st.west,
+            south = st.south,
+            east = st.east,
+            north = st.north,
+            widthPx = st.widthPx,
+            mode = st.mapMode,
+            pointA = st.pointA?.copyOf(),
+            pointB = st.pointB?.copyOf(),
+            surveyPointA = st.surveyPointA?.copyOf(),
+            surveyPointB = st.surveyPointB?.copyOf(),
+            shot = st.shot,
+            receivers = st.receivers,
+            localUri = st.localUri,
+        )
+    }
+
+    /** Saves the current work for Continue last without blocking the UI thread. */
+    private fun persistLastSituation() {
+        val last = captureSituation()
+        situationStore.saveLast(last)
+        _state.value = _state.value.copy(lastSituation = last)
+    }
+
+    /** Records a successfully loaded area and keeps the five most recent distinct setups. */
+    private fun recordRecentArea() {
+        val recent = captureSituation()
+        val items = (listOf(recent) + _state.value.recentAreas.filter {
+            it.areaKey() != recent.areaKey()
+        }).take(5)
+        situationStore.saveRecents(items)
+        _state.value = _state.value.copy(recentAreas = items)
+        persistLastSituation()
+    }
+
+    /** Pins the current area, task, lines, and acquisition under a user-visible name. */
+    fun savePinnedSituation(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            update { it.copy(error = "Enter a name for this situation") }
+            return false
+        }
+        val pinned = captureSituation(name = clean)
+        val items = (listOf(pinned) + _state.value.pinnedSituations.filter {
+            !it.name.equals(clean, ignoreCase = true)
+        }).take(20)
+        situationStore.savePinned(items)
+        update { it.copy(pinnedSituations = items, error = null) }
+        return true
+    }
+
+    /** Pins an automatic recent entry without changing the current workspace. */
+    fun pinRecentSituation(recent: SavedSituation) {
+        val pinned = recent.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            updatedAt = System.currentTimeMillis(),
+        )
+        val items = (listOf(pinned) + _state.value.pinnedSituations.filter {
+            !it.name.equals(pinned.name, ignoreCase = true)
+        }).take(20)
+        situationStore.savePinned(items)
+        update { it.copy(pinnedSituations = items) }
+    }
+
+    fun deletePinnedSituation(id: String) {
+        val items = _state.value.pinnedSituations.filter { it.id != id }
+        situationStore.savePinned(items)
+        update { it.copy(pinnedSituations = items) }
+    }
+
+    fun continueLast() {
+        _state.value.lastSituation?.let(::restoreSituation)
+    }
+
+    /**
+     * Restores a situation through the normal loader. A complete saved profile
+     * opens its result directly; other tasks open the map in their saved mode.
+     */
+    fun restoreSituation(situation: SavedSituation) {
+        if (_state.value.loading) return
+        val currentLocalUri = _state.value.localUri
+        val reuseLocal = situation.source == DataSource.LOCAL_FILE &&
+            situation.localUri != null && localHandle != null && currentLocalUri == situation.localUri
+        pendingSituation = situation
+        update {
+            it.copy(
+                source = situation.source,
+                coverageIndex = situation.coverageIndex.coerceIn(0, EmodnetWcs.COVERAGES.size - 1),
+                west = situation.west,
+                south = situation.south,
+                east = situation.east,
+                north = situation.north,
+                widthPx = situation.widthPx,
+                mapMode = situation.mode,
+                pointA = situation.pointA?.copyOf(),
+                pointB = situation.pointB?.copyOf(),
+                surveyPointA = situation.surveyPointA?.copyOf(),
+                surveyPointB = situation.surveyPointB?.copyOf(),
+                shot = situation.shot,
+                receivers = situation.receivers,
+                profile = null,
+                profileStats = null,
+                fdtdSlice = null,
+                fdtdSliceNote = null,
+                fdtdPlan = null,
+                screen = AppScreen.Home,
+                error = null,
+            )
+        }
+        if (situation.source == DataSource.LOCAL_FILE && !reuseLocal) {
+            val raw = situation.localUri
+            if (raw == null) {
+                pendingSituation = null
+                update { it.copy(error = "Reattach the local file for this saved situation") }
+                return
+            }
+            openLocalFileInternal(getApplication(), Uri.parse(raw), restoreAfterOpen = true)
+        } else {
+            loadGrid()
+        }
     }
 
     /**
@@ -335,22 +494,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearPoints() {
         update { it.copy(pointA = null, pointB = null, profile = null, profileStats = null) }
+        persistLastSituation()
     }
 
     fun setSurveyPoint(lon: Double, lat: Double) = update { st ->
         when {
-            st.surveyPointA == null -> st.copy(surveyPointA = doubleArrayOf(lon, lat))
-            st.surveyPointB == null -> st.copy(surveyPointB = doubleArrayOf(lon, lat))
-            else -> st.copy(surveyPointA = doubleArrayOf(lon, lat), surveyPointB = null)
+            st.surveyPointA == null -> st.copy(surveyPointA = doubleArrayOf(lon, lat), fdtdPlan = null)
+            st.surveyPointB == null -> st.copy(surveyPointB = doubleArrayOf(lon, lat), fdtdPlan = null)
+            else -> st.copy(surveyPointA = doubleArrayOf(lon, lat), surveyPointB = null, fdtdPlan = null)
         }
     }.also {
+        persistLastSituation()
         scheduleFdtdSliceUpdate(0L)
     }
 
     fun moveSurveyPoint(index: Int, lon: Double, lat: Double) = update { st ->
         when {
-            index == 0 && st.surveyPointA != null -> st.copy(surveyPointA = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)))
-            index == 1 && st.surveyPointB != null -> st.copy(surveyPointB = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)))
+            index == 0 && st.surveyPointA != null -> st.copy(
+                surveyPointA = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)),
+                fdtdPlan = null,
+            )
+            index == 1 && st.surveyPointB != null -> st.copy(
+                surveyPointB = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)),
+                fdtdPlan = null,
+            )
             else -> st
         }
     }.also {
@@ -358,7 +525,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSurveyPoints() {
-        update { it.copy(surveyPointA = null, surveyPointB = null) }
+        update { it.copy(surveyPointA = null, surveyPointB = null, fdtdPlan = null) }
+        persistLastSituation()
         scheduleFdtdSliceUpdate(0L)
     }
 
@@ -371,6 +539,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val pts = Profiler.sample(grid, a[0], a[1], b[0], b[1], samples)
             val stats = Profiler.stats(pts)
             _state.value = _state.value.copy(profile = pts, profileStats = stats, screen = AppScreen.Profile)
+            persistLastSituation()
         }
     }
 
@@ -394,6 +563,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val st = _state.value
         val parsed = parse(st)
         if (parsed.error != null) {
+            pendingSituation = null
             update { it.copy(error = parsed.error) }
             return
         }
@@ -420,15 +590,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     DataSource.GEBCO -> _state.value.gebcoInfo ?: "GEBCO 2026 (online crop)"
                     DataSource.LOCAL_FILE -> "local file: ${_state.value.localFileName}"
                 } + ", " + Exporters.extentNote(grid)
+                val restore = pendingSituation
+                pendingSituation = null
                 _state.value = _state.value.copy(
                     loading = false, loadingNote = null, grid = grid, gridNote = note,
-                    screen = AppScreen.Map, pointA = null, pointB = null,
-                    surveyPointA = null, surveyPointB = null,
-                    profile = null, profileStats = null, fdtdSlice = null, fdtdSliceNote = null,
+                    screen = AppScreen.Map,
+                    mapMode = restore?.mode ?: _state.value.mapMode,
+                    pointA = restore?.pointA?.copyOf(),
+                    pointB = restore?.pointB?.copyOf(),
+                    surveyPointA = restore?.surveyPointA?.copyOf(),
+                    surveyPointB = restore?.surveyPointB?.copyOf(),
+                    shot = restore?.shot ?: _state.value.shot,
+                    receivers = restore?.receivers ?: _state.value.receivers,
+                    profile = null, profileStats = null,
+                    fdtdSlice = null, fdtdSliceNote = null, fdtdPlan = null,
                 )
-                // schedule unconditionally: the internal guard knows whether anything is placed
-                scheduleFdtdSliceUpdate(0L)
+                recordRecentArea()
+                if (restore != null && restore.mode == MapMode.PROFILE &&
+                    restore.pointA != null && restore.pointB != null
+                ) {
+                    computeProfile()
+                } else {
+                    // schedule unconditionally: the internal guard knows whether anything is placed
+                    scheduleFdtdSliceUpdate(0L)
+                }
             } catch (e: Exception) {
+                pendingSituation = null
                 _state.value = _state.value.copy(loading = false, loadingNote = null, error = e.message ?: e.toString())
             }
         }
@@ -483,23 +670,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------- local files ----------------
 
     fun openLocalFile(context: Context, uri: Uri) {
+        pendingSituation = null
+        openLocalFileInternal(context, uri, restoreAfterOpen = false)
+    }
+
+    private fun openLocalFileInternal(context: Context, uri: Uri, restoreAfterOpen: Boolean) {
         update { it.copy(loading = true, error = null) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val resolver = context.contentResolver
+                try {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                    // Some document providers do not offer persistable permission.
+                }
                 val name = queryName(resolver, uri) ?: "datei"
                 val handle = openHandle(context, uri)
                 localHandle?.close()
                 localHandle = handle
                 val info = "${handle.info()}: W ${fmt(handle.west)} … E ${fmt(handle.east)}, S ${fmt(handle.south)} … N ${fmt(handle.north)}"
+                val restore = if (restoreAfterOpen) pendingSituation else null
                 _state.value = _state.value.copy(
                     loading = false, localReady = true, localFileName = name, localInfo = info,
-                    source = DataSource.LOCAL_FILE,
-                    west = fmt(handle.west), south = fmt(handle.south),
-                    east = fmt(handle.east), north = fmt(handle.north),
+                    localUri = uri.toString(), source = DataSource.LOCAL_FILE,
+                    west = restore?.west ?: fmt(handle.west),
+                    south = restore?.south ?: fmt(handle.south),
+                    east = restore?.east ?: fmt(handle.east),
+                    north = restore?.north ?: fmt(handle.north),
+                    widthPx = restore?.widthPx ?: _state.value.widthPx,
                 )
+                // Opening a document is a complete action: load it without a second tap.
+                withContext(Dispatchers.Main) { loadGrid() }
             } catch (e: Exception) {
-                _state.value = _state.value.copy(loading = false, error = e.message ?: e.toString())
+                if (restoreAfterOpen) pendingSituation = null
+                val prefix = if (restoreAfterOpen) {
+                    "Saved local file could not be reopened. Choose the file again. "
+                } else {
+                    ""
+                }
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = prefix + (e.message ?: e.toString()),
+                )
             }
         }
     }
@@ -618,6 +830,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setMapMode(mode: MapMode) {
         update { it.copy(mapMode = mode, error = null) }
         if (mode == MapMode.SECTION) scheduleFdtdSliceUpdate(0L)
+        persistLastSituation()
     }
 
     /** Water depth [m] at (lon, lat); 0 outside the grid or on land. */
@@ -791,9 +1004,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 surveyPointB = doubleArrayOf(b[0], b[1]),
                 screen = AppScreen.Map,
                 mapMode = MapMode.SECTION,
+                fdtdPlan = null,
                 error = null,
             )
         }
+        persistLastSituation()
         scheduleFdtdSliceUpdate(0L)
         return true
     }
@@ -885,6 +1100,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        persistLastSituation()
         localHandle?.close()
         gebcoHandle?.close()
     }

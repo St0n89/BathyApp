@@ -155,8 +155,16 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
     var interacting by remember { mutableStateOf(false) }
     var flingJob by remember { mutableStateOf<Job?>(null) }
     var showCoords by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var showSaveSituation by remember { mutableStateOf(false) }
+    var situationName by remember { mutableStateOf("") }
+    var showGestureHint by remember { mutableStateOf(true) }
     var lastTapUp by remember { mutableStateOf(0L) }
     var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(interacting) {
+        if (interacting) showGestureHint = false
+    }
 
     // ---- optional online satellite layer (ESRI World Imagery tiles) ----
     val satSource = remember { EsriTileSource(context) }
@@ -798,15 +806,24 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(10.dp),
             )
 
-            // gestures hint
-            Text(
-                "Ziehen: Erde drehen · Box ziehen: verschieben · Ecken ziehen: Größe\n" +
-                    "Tippen: Gebiet hierher · Doppeltipp: reinzoomen · Zwei-Finger-Tipp: rauszoomen",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                textAlign = TextAlign.Center,
+            // First-use hint disappears after interaction; help remains available on demand.
+            Column(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (showGestureHint) {
+                    Text(
+                        "Drag: rotate Earth · Drag box: move · Drag corners: resize\n" +
+                            "Tap: select area · Double-tap: zoom in · Two-finger tap: zoom out",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                TextButton(onClick = { showGestureHint = !showGestureHint }) {
+                    Text(if (showGestureHint) "Hide gesture help" else "Gesture help")
+                }
+            }
 
             if (state.loading) {
                 Box(
@@ -831,24 +848,117 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            state.lastSituation?.let { last ->
+                Button(
+                    onClick = { vm.continueLast() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Continue: ${last.name}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             Text("Start a task", style = MaterialTheme.typography.titleMedium)
             Button(
-                onClick = { vm.startTool(MapMode.PROFILE) },
+                onClick = {
+                    if (state.grid == null) showAdvanced = true
+                    vm.startTool(MapMode.PROFILE)
+                },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(if (state.grid == null) "Depth profile: choose area" else "Depth profile")
+                Text(if (state.grid == null) "New depth profile: choose area" else "New depth profile")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { vm.startTool(MapMode.SECTION) },
+                    onClick = {
+                        if (state.grid == null) showAdvanced = true
+                        vm.startTool(MapMode.SECTION)
+                    },
                     modifier = Modifier.weight(1f),
                 ) { Text("2D seismic section") }
                 OutlinedButton(
-                    onClick = { vm.startTool(MapMode.NAVIGATE) },
+                    onClick = {
+                        if (state.grid == null) showAdvanced = true
+                        vm.startTool(MapMode.NAVIGATE)
+                    },
                     modifier = Modifier.weight(1f),
                 ) { Text("Explore bathymetry") }
             }
-            Text("Data and area settings", style = MaterialTheme.typography.labelLarge)
+            OutlinedButton(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Open local file") }
+            OutlinedButton(
+                onClick = {
+                    situationName = vm.defaultSituationName()
+                    showSaveSituation = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Pin current situation") }
+
+            if (state.pinnedSituations.isNotEmpty()) {
+                Text("Pinned situations", style = MaterialTheme.typography.titleSmall)
+                state.pinnedSituations.forEach { situation ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { vm.restoreSituation(situation) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                situation.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(onClick = { vm.deletePinnedSituation(situation.id) }) {
+                            Text("Remove")
+                        }
+                    }
+                }
+            }
+
+            if (state.recentAreas.isNotEmpty()) {
+                Text("Recent areas", style = MaterialTheme.typography.titleSmall)
+                state.recentAreas.forEach { recent ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { vm.restoreSituation(recent) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                recent.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(onClick = { vm.pinRecentSituation(recent) }) { Text("Pin") }
+                    }
+                }
+            }
+
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = { showAdvanced = !showAdvanced },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (showAdvanced) "Hide advanced settings" else "Data, area, and resolution settings")
+            }
+            if (showAdvanced) {
+            Text("Advanced data and area settings", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = state.source == DataSource.EMODNET,
@@ -965,40 +1075,66 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 )
             }
 
-            state.error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-            }
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(
                     onClick = { vm.loadGrid() },
                     enabled = !state.loading,
                     modifier = Modifier.weight(1f),
-                ) { Text("Gitter laden") }
-                OutlinedButton(onClick = { showCoords = true }) { Text("Koordinaten") }
-                if (state.grid != null) {
-                    OutlinedButton(onClick = { vm.startTool(MapMode.NAVIGATE) }) { Text("Explore") }
-                }
+                ) { Text("Load grid") }
+                OutlinedButton(onClick = { showCoords = true }) { Text("Coordinates") }
+            }
             }
             Spacer(Modifier.height(10.dp))
         }
     }
 
+    if (showSaveSituation) {
+        AlertDialog(
+            onDismissRequest = { showSaveSituation = false },
+            title = { Text("Pin current situation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Stores the area, resolution, task, lines, source, and receivers on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = situationName,
+                        onValueChange = { situationName = it },
+                        label = { Text("Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (vm.savePinnedSituation(situationName)) showSaveSituation = false
+                    }
+                ) { Text("Pin") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveSituation = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showCoords) {
         AlertDialog(
             onDismissRequest = { showCoords = false },
-            title = { Text("Gebiet & Auflösung") },
+            title = { Text("Area and resolution") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NumberField("West (°)", state.west, 8, Modifier.weight(1f), vm::setWest)
-                        NumberField("Ost (°)", state.east, 8, Modifier.weight(1f), vm::setEast)
+                        NumberField("East (°)", state.east, 8, Modifier.weight(1f), vm::setEast)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NumberField("Süd (°)", state.south, 8, Modifier.weight(1f), vm::setSouth)
-                        NumberField("Nord (°)", state.north, 8, Modifier.weight(1f), vm::setNorth)
+                        NumberField("South (°)", state.south, 8, Modifier.weight(1f), vm::setSouth)
+                        NumberField("North (°)", state.north, 8, Modifier.weight(1f), vm::setNorth)
                     }
-                    NumberField("Zielauflösung (px breit)", state.widthPx, 4, Modifier.fillMaxWidth(), vm::setWidthPx)
+                    NumberField("Grid width (px)", state.widthPx, 4, Modifier.fillMaxWidth(), vm::setWidthPx)
                 }
             },
             confirmButton = {

@@ -180,6 +180,15 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
         return (grid.west + (col + 0.5) * grid.dx) to (grid.north - (row + 0.5) * grid.dy)
     }
 
+    /** lon/lat under an offset, or null when the offset is outside the raster. */
+    fun toLonLatIfInside(p: Offset): Pair<Double, Double>? {
+        val (x0, y0, c) = geom()
+        val col = (p.x - x0) / c
+        val row = (p.y - y0) / c
+        if (col < 0f || col > grid.nx - 1f || row < 0f || row > grid.ny - 1f) return null
+        return (grid.west + (col + 0.5f) * grid.dx) to (grid.north - (row + 0.5f) * grid.dy)
+    }
+
     fun hitTarget(p: Offset): EditTarget? {
         val s = curState
         if (s.mapMode == MapMode.NAVIGATE || s.mapMode == MapMode.SECTION) return null
@@ -328,8 +337,42 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                 .pointerInput(grid) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val target = hitTarget(down.position) ?: return@awaitEachGesture
+                        val target = hitTarget(down.position)
                         val slopPx = moveSlopPx
+
+                        if (target == null) {
+                            // Empty-space drag in Profile mode creates A -> B directly.
+                            // Leave simple taps unconsumed for the two-tap alternative below.
+                            if (curState.mapMode != MapMode.PROFILE) return@awaitEachGesture
+                            val start = toLonLatIfInside(down.position) ?: return@awaitEachGesture
+                            var dragging = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.size > 1 && !dragging) return@awaitEachGesture
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (dragging) {
+                                        val (lon, lat) = toLonLatClamped(change.position)
+                                        curVm.updateProfileLineEnd(lon, lat)
+                                        curVm.computeProfile()
+                                        change.consume()
+                                    }
+                                    break
+                                }
+                                if (!dragging && (change.position - down.position).getDistance() > slopPx) {
+                                    dragging = true
+                                    curVm.startProfileLine(start.first, start.second)
+                                    down.consume()
+                                }
+                                if (dragging) {
+                                    val (lon, lat) = toLonLatClamped(change.position)
+                                    curVm.updateProfileLineEnd(lon, lat)
+                                    change.consume()
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
                         // marker grabbed: own the whole gesture (blocks map pan)
                         down.consume()
                         var moved = false
@@ -363,7 +406,7 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                         dragPos = null
                     }
                 }
-                // 2. placement taps (modes other than Karte)
+                // 2. placement taps (modes other than Navigate)
                 .pointerInput(grid) {
                     detectTapGestures { tap ->
                         val s = curState
@@ -569,9 +612,9 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
             val hint = when (state.mapMode) {
                 MapMode.NAVIGATE -> "Pan and zoom. Taps do not place markers."
                 MapMode.PROFILE -> when {
-                    state.pointA == null -> "Tap A, then B to create a depth profile."
-                    state.pointB == null -> "Tap B to open the depth profile."
-                    else -> "Tap to start a new profile line."
+                    state.pointA == null -> "Drag A to B, or tap A then B."
+                    state.pointB == null -> "Drag to finish, or tap B to open the profile."
+                    else -> "Drag a new line, or tap to restart."
                 }
                 MapMode.SURVEY -> when {
                     state.shot == null -> "Tap water to place the source."
@@ -736,7 +779,11 @@ private fun SurveyDock(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        if (state.pointA != null && state.pointB != null) "Profile line ready" else "Tap A, then B",
+                        if (state.pointA != null && state.pointB != null) {
+                            "Profile line ready"
+                        } else {
+                            "Drag A to B, or tap A then B"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.weight(1f),
                     )
