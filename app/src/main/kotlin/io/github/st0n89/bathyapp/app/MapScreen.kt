@@ -107,6 +107,8 @@ private sealed interface EditTarget {
     data class Rec(val index: Int) : EditTarget
     data object PointA : EditTarget
     data object PointB : EditTarget
+    data object SurveyPointA : EditTarget
+    data object SurveyPointB : EditTarget
 }
 
 // ===========================================================================
@@ -178,21 +180,41 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
         return (grid.west + (col + 0.5) * grid.dx) to (grid.north - (row + 0.5) * grid.dy)
     }
 
+    /** lon/lat under an offset, or null when the offset is outside the raster. */
+    fun toLonLatIfInside(p: Offset): Pair<Double, Double>? {
+        val (x0, y0, c) = geom()
+        val col = (p.x - x0) / c
+        val row = (p.y - y0) / c
+        if (col < 0f || col > grid.nx - 1f || row < 0f || row > grid.ny - 1f) return null
+        return (grid.west + (col + 0.5f) * grid.dx) to (grid.north - (row + 0.5f) * grid.dy)
+    }
+
     fun hitTarget(p: Offset): EditTarget? {
         val s = curState
+        if (s.mapMode == MapMode.NAVIGATE || s.mapMode == MapMode.SECTION) return null
         val (x0, y0, c) = geom()
         val slop = 30f * density.density
-        s.shot?.let {
-            if ((pixelOf(it.lon, it.lat, x0, y0, c) - p).getDistance() <= slop) return EditTarget.Shot
-        }
-        for ((i, r) in s.receivers.withIndex()) {
-            if ((pixelOf(r.lon, r.lat, x0, y0, c) - p).getDistance() <= slop) return EditTarget.Rec(i)
-        }
-        s.pointA?.let {
-            if ((pixelOf(it[0], it[1], x0, y0, c) - p).getDistance() <= slop) return EditTarget.PointA
-        }
-        s.pointB?.let {
-            if ((pixelOf(it[0], it[1], x0, y0, c) - p).getDistance() <= slop) return EditTarget.PointB
+        fun near(lon: Double, lat: Double): Boolean =
+            (pixelOf(lon, lat, x0, y0, c) - p).getDistance() <= slop
+
+        when (s.mapMode) {
+            MapMode.PROFILE -> {
+                s.pointA?.let { if (near(it[0], it[1])) return EditTarget.PointA }
+                s.pointB?.let { if (near(it[0], it[1])) return EditTarget.PointB }
+            }
+            MapMode.SURVEY -> {
+                s.shot?.let { if (near(it.lon, it.lat)) return EditTarget.Shot }
+                for ((i, r) in s.receivers.withIndex()) {
+                    if (near(r.lon, r.lat)) return EditTarget.Rec(i)
+                }
+                s.surveyPointA?.let { if (near(it[0], it[1])) return EditTarget.SurveyPointA }
+                s.surveyPointB?.let { if (near(it[0], it[1])) return EditTarget.SurveyPointB }
+            }
+            MapMode.SURVEY_LINE -> {
+                s.surveyPointA?.let { if (near(it[0], it[1])) return EditTarget.SurveyPointA }
+                s.surveyPointB?.let { if (near(it[0], it[1])) return EditTarget.SurveyPointB }
+            }
+            MapMode.NAVIGATE, MapMode.SECTION -> {}
         }
         return null
     }
@@ -277,7 +299,8 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
             }
         }
         // line ends have no editor sheet; they are only draggable
-        is EditTarget.PointA, is EditTarget.PointB -> {}
+        is EditTarget.PointA, is EditTarget.PointB,
+        is EditTarget.SurveyPointA, is EditTarget.SurveyPointB -> {}
         null -> {}
     }
     if (surveySheet) {
@@ -297,7 +320,7 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
 
         val moveSlopPx = with(density) { 14.dp.toPx() }
 
-        if (state.fdtdMode == FdtdPlacementMode.SECTION) {
+        if (state.mapMode == MapMode.SECTION) {
             SectionEditor(
                 vm = vm,
                 state = state,
@@ -314,8 +337,42 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                 .pointerInput(grid) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val target = hitTarget(down.position) ?: return@awaitEachGesture
+                        val target = hitTarget(down.position)
                         val slopPx = moveSlopPx
+
+                        if (target == null) {
+                            // Empty-space drag in Profile mode creates A -> B directly.
+                            // Leave simple taps unconsumed for the two-tap alternative below.
+                            if (curState.mapMode != MapMode.PROFILE) return@awaitEachGesture
+                            val start = toLonLatIfInside(down.position) ?: return@awaitEachGesture
+                            var dragging = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.size > 1 && !dragging) return@awaitEachGesture
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (dragging) {
+                                        val (lon, lat) = toLonLatClamped(change.position)
+                                        curVm.updateProfileLineEnd(lon, lat)
+                                        curVm.computeProfile()
+                                        change.consume()
+                                    }
+                                    break
+                                }
+                                if (!dragging && (change.position - down.position).getDistance() > slopPx) {
+                                    dragging = true
+                                    curVm.startProfileLine(start.first, start.second)
+                                    down.consume()
+                                }
+                                if (dragging) {
+                                    val (lon, lat) = toLonLatClamped(change.position)
+                                    curVm.updateProfileLineEnd(lon, lat)
+                                    change.consume()
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
                         // marker grabbed: own the whole gesture (blocks map pan)
                         down.consume()
                         var moved = false
@@ -338,6 +395,8 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                                     is EditTarget.Rec -> curVm.moveReceiver(target.index, lon, lat)
                                     is EditTarget.PointA -> curVm.movePoint(0, lon, lat)
                                     is EditTarget.PointB -> curVm.movePoint(1, lon, lat)
+                                    is EditTarget.SurveyPointA -> curVm.moveSurveyPoint(0, lon, lat)
+                                    is EditTarget.SurveyPointB -> curVm.moveSurveyPoint(1, lon, lat)
                                 }
                             }
                             dragPos = change.position
@@ -347,7 +406,7 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                         dragPos = null
                     }
                 }
-                // 2. placement taps (modes other than Karte)
+                // 2. placement taps (modes other than Navigate)
                 .pointerInput(grid) {
                     detectTapGestures { tap ->
                         val s = curState
@@ -362,9 +421,17 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                         if (col < 0f || col > grid.nx - 1f || row < 0f || row > grid.ny - 1f) return@detectTapGestures
                         val lon = grid.west + (col + 0.5f) * grid.dx
                         val lat = grid.north - (row + 0.5f) * grid.dy
-                        when (s.fdtdMode) {
-                            FdtdPlacementMode.MAP -> {
-                                // smart-place: first tap = shot, further taps = receivers (undo via snackbar)
+                        when (s.mapMode) {
+                            MapMode.NAVIGATE -> {
+                                // Navigation is inert: pan, zoom and inspect only.
+                            }
+                            MapMode.PROFILE -> {
+                                curVm.setPoint(lon, lat)
+                                if (s.pointA != null && s.pointB == null) {
+                                    curVm.computeProfile()
+                                }
+                            }
+                            MapMode.SURVEY -> {
                                 if (s.shot == null) {
                                     curVm.placeShot(lon, lat)
                                 } else {
@@ -372,22 +439,21 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                                     val idx = s.receivers.size
                                     scope.launch {
                                         val res = snackbarHostState.showSnackbar(
-                                            "Receiver ${idx + 1} gesetzt",
-                                            actionLabel = "Rückgängig",
+                                            "Receiver ${idx + 1} placed",
+                                            actionLabel = "Undo",
                                             duration = SnackbarDuration.Short,
                                         )
                                         if (res == SnackbarResult.ActionPerformed) curVm.removeReceiver(idx)
                                     }
                                 }
                             }
-                            FdtdPlacementMode.AB -> {
-                                curVm.setPoint(lon, lat)
-                                // pre-tap state had A but no B: the line just completed -> show the section
-                                if (s.pointA != null && s.pointB == null) {
-                                    curVm.setFdtdMode(FdtdPlacementMode.SECTION)
+                            MapMode.SURVEY_LINE -> {
+                                curVm.setSurveyPoint(lon, lat)
+                                if (s.surveyPointA != null && s.surveyPointB == null) {
+                                    curVm.setMapMode(MapMode.SECTION)
                                 }
                             }
-                            FdtdPlacementMode.SECTION -> { /* the section editor replaces the map canvas */ }
+                            MapMode.SECTION -> {}
                         }
                     }
                 }
@@ -412,61 +478,85 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
                 style = Stroke(width = 2f),
             )
 
-            val a = state.pointA
-            val b = state.pointB
-            val lineOn = a != null && b != null
-            // the A-B pair doubles as the survey line for the 2-D section: keep it visible in every mode
-            if (lineOn) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.85f),
-                    start = toPixel(a[0], a[1]),
-                    end = toPixel(b[0], b[1]),
-                    strokeWidth = 4f,
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
-                )
-            }
-            // A is visible right after the first line tap
-            a?.let {
-                val p = toPixel(it[0], it[1])
-                drawCircle(Color.White, radius = 14f, center = p)
-                drawCircle(MarkerA, radius = 9f, center = p)
-                drawText("A", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
-            }
-            b?.let {
-                val p = toPixel(it[0], it[1])
-                drawCircle(Color.White, radius = 14f, center = p)
-                drawCircle(MarkerB, radius = 9f, center = p)
-                drawText("B", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
-            }
-
-            // shot -> receiver rays
-            val shotP = state.shot?.let { toPixel(it.lon, it.lat) }
-            shotP?.let { sp ->
-                for (r in state.receivers) {
+            if (state.mapMode == MapMode.PROFILE) {
+                val a = state.pointA
+                val b = state.pointB
+                if (a != null && b != null) {
                     drawLine(
-                        color = MarkerRecv.copy(alpha = 0.75f),
-                        start = sp,
-                        end = toPixel(r.lon, r.lat),
-                        strokeWidth = 3f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                        color = Color.White.copy(alpha = 0.9f),
+                        start = toPixel(a[0], a[1]),
+                        end = toPixel(b[0], b[1]),
+                        strokeWidth = 4f,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
                     )
+                }
+                a?.let {
+                    val p = toPixel(it[0], it[1])
+                    drawCircle(Color.White, radius = 14f, center = p)
+                    drawCircle(MarkerA, radius = 9f, center = p)
+                    drawText("A", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
+                }
+                b?.let {
+                    val p = toPixel(it[0], it[1])
+                    drawCircle(Color.White, radius = 14f, center = p)
+                    drawCircle(MarkerB, radius = 9f, center = p)
+                    drawText("B", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
                 }
             }
 
-            // receivers with labels
-            for ((i, r) in state.receivers.withIndex()) {
-                val p = toPixel(r.lon, r.lat)
-                drawCircle(Color.White, radius = 13f, center = p)
-                drawCircle(MarkerRecv, radius = 8f, center = p)
-                drawText("R${i + 1}", p.x + 16f, p.y - 10f, 12.dp.toPx(), Color.White)
+            if (state.mapMode == MapMode.SURVEY || state.mapMode == MapMode.SURVEY_LINE) {
+                val a = state.surveyPointA
+                val b = state.surveyPointB
+                if (a != null && b != null) {
+                    drawLine(
+                        color = MarkerRecv.copy(alpha = 0.9f),
+                        start = toPixel(a[0], a[1]),
+                        end = toPixel(b[0], b[1]),
+                        strokeWidth = 4f,
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
+                    )
+                }
+                a?.let {
+                    val p = toPixel(it[0], it[1])
+                    drawCircle(Color.White, radius = 14f, center = p)
+                    drawCircle(MarkerA, radius = 9f, center = p)
+                    drawText("A", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
+                }
+                b?.let {
+                    val p = toPixel(it[0], it[1])
+                    drawCircle(Color.White, radius = 14f, center = p)
+                    drawCircle(MarkerB, radius = 9f, center = p)
+                    drawText("B", p.x + 16f, p.y - 8f, 12.dp.toPx(), Color.White)
+                }
             }
-            // shot with label
-            state.shot?.let { sh ->
-                val p = toPixel(sh.lon, sh.lat)
-                drawCircle(Color.White, radius = 16f, center = p)
-                drawCircle(MarkerShot, radius = 11f, center = p)
-                drawText("Q", p.x - 4f, p.y + 6f, 14.dp.toPx(), Color.White)
+
+            if (state.mapMode == MapMode.SURVEY) {
+                val shotP = state.shot?.let { toPixel(it.lon, it.lat) }
+                shotP?.let { sp ->
+                    for (r in state.receivers) {
+                        drawLine(
+                            color = MarkerRecv.copy(alpha = 0.75f),
+                            start = sp,
+                            end = toPixel(r.lon, r.lat),
+                            strokeWidth = 3f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                        )
+                    }
+                }
+                for ((i, r) in state.receivers.withIndex()) {
+                    val p = toPixel(r.lon, r.lat)
+                    drawCircle(Color.White, radius = 13f, center = p)
+                    drawCircle(MarkerRecv, radius = 8f, center = p)
+                    drawText("R${i + 1}", p.x + 16f, p.y - 10f, 12.dp.toPx(), Color.White)
+                }
+                state.shot?.let { sh ->
+                    val p = toPixel(sh.lon, sh.lat)
+                    drawCircle(Color.White, radius = 16f, center = p)
+                    drawCircle(MarkerShot, radius = 11f, center = p)
+                    drawText("Q", p.x - 4f, p.y + 6f, 14.dp.toPx(), Color.White)
+                }
             }
 
             // drag crosshair
@@ -500,37 +590,43 @@ fun MapScreen(vm: AppViewModel, state: AppUiState) {
         ) {
             SingleChoiceSegmentedButtonRow {
                 SegmentedButton(
-                    selected = state.fdtdMode == FdtdPlacementMode.MAP,
-                    onClick = { vm.setFdtdMode(FdtdPlacementMode.MAP) },
+                    selected = state.mapMode == MapMode.NAVIGATE,
+                    onClick = { vm.setMapMode(MapMode.NAVIGATE) },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                     icon = {},
-                ) { Text("Karte") }
+                ) { Text("Navigate") }
                 SegmentedButton(
-                    selected = state.fdtdMode == FdtdPlacementMode.AB,
-                    onClick = { vm.setFdtdMode(FdtdPlacementMode.AB) },
+                    selected = state.mapMode == MapMode.PROFILE,
+                    onClick = { vm.setMapMode(MapMode.PROFILE) },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                     icon = {},
-                ) { Text("Linie") }
+                ) { Text("Profile") }
                 SegmentedButton(
-                    selected = state.fdtdMode == FdtdPlacementMode.SECTION,
-                    onClick = { vm.setFdtdMode(FdtdPlacementMode.SECTION) },
+                    selected = state.mapMode == MapMode.SURVEY ||
+                        state.mapMode == MapMode.SURVEY_LINE || state.mapMode == MapMode.SECTION,
+                    onClick = { vm.setMapMode(MapMode.SURVEY) },
                     shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
                     icon = {},
-                ) { Text("Schnitt") }
+                ) { Text("Survey") }
             }
-            // one short contextual cue per mode; disappears once you no longer need it
-            val hint = when (state.fdtdMode) {
-                FdtdPlacementMode.AB -> when {
-                    state.pointA == null -> "Punkt A auf die Karte tippen"
-                    state.pointB == null -> "Punkt B tippen: Schnitt öffnet sich"
-                    else -> "Weiter tippen startet eine neue Linie"
+            val hint = when (state.mapMode) {
+                MapMode.NAVIGATE -> "Pan and zoom. Taps do not place markers."
+                MapMode.PROFILE -> when {
+                    state.pointA == null -> "Drag A to B, or tap A then B."
+                    state.pointB == null -> "Drag to finish, or tap B to open the profile."
+                    else -> "Drag a new line, or tap to restart."
                 }
-                FdtdPlacementMode.MAP -> when {
-                    state.shot == null -> "Auf Wasser tippen: Quelle setzen"
-                    state.receivers.isEmpty() -> "Weitertippen: Receiver setzen"
+                MapMode.SURVEY -> when {
+                    state.shot == null -> "Tap water to place the source."
+                    state.receivers.isEmpty() -> "Tap again to add receivers."
                     else -> null
                 }
-                FdtdPlacementMode.SECTION -> null
+                MapMode.SURVEY_LINE -> when {
+                    state.surveyPointA == null -> "Tap survey point A."
+                    state.surveyPointB == null -> "Tap B to open the 2D section."
+                    else -> "Tap to start a new survey line."
+                }
+                MapMode.SECTION -> null
             }
             hint?.let {
                 Surface(
@@ -631,7 +727,7 @@ private fun SurveyDock(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (state.fdtdMode == FdtdPlacementMode.SECTION) {
+            if (state.mapMode == MapMode.SECTION) {
                 // section work surface: compact status (tap for the overview) + one primary action
                 TextButton(
                     onClick = onOpenSheet,
@@ -676,8 +772,35 @@ private fun SurveyDock(
                     enabled = state.sediment != null && state.shot != null && state.receivers.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("env.jl + source.jl exportieren") }
+            } else if (state.mapMode == MapMode.PROFILE) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (state.pointA != null && state.pointB != null) {
+                            "Profile line ready"
+                        } else {
+                            "Drag A to B, or tap A then B"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { vm.clearPoints() }) { Text("Clear") }
+                    Button(
+                        onClick = { vm.computeProfile() },
+                        enabled = state.pointA != null && state.pointB != null,
+                    ) { Text("Open profile") }
+                }
+            } else if (state.mapMode == MapMode.NAVIGATE) {
+                Text(
+                    "Navigate mode · pan and zoom · no markers are placed",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
-                // map surface: status chips (check = done, grey = pending) + colorbar
+                // survey map surface: status chips, task actions and colorbar
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -702,6 +825,20 @@ private fun SurveyDock(
                     )
                     Box(Modifier.weight(1f))
                     TextButton(onClick = onOpenSheet) { Text("Übersicht") }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = { vm.setMapMode(MapMode.SURVEY_LINE) }) {
+                        Text(if (state.surveyPointA != null && state.surveyPointB != null) "Edit survey line" else "Draw survey line")
+                    }
+                    Box(Modifier.weight(1f))
+                    FilledTonalButton(onClick = { vm.setMapMode(MapMode.SECTION) }) {
+                        Text("2D section")
+                    }
                 }
 
                 // colorbar: Land (max) links ... Wasser (min) rechts
@@ -831,29 +968,30 @@ private fun SurveySheet(
                 TextButton(onClick = { vm.clearAcquisition() }) { Text("Survey zurücksetzen (Quelle und Receiver)") }
             }
 
-            // ---- legacy tools ---------------------------------------------
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Werkzeuge", style = MaterialTheme.typography.labelLarge)
+                    Text("Survey tools", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        "A: ${state.pointA?.let { fmtPos(it) } ?: "–"} · B: ${state.pointB?.let { fmtPos(it) } ?: "–"}",
+                        "A: ${state.surveyPointA?.let { fmtPos(it) } ?: "–"} · B: ${state.surveyPointB?.let { fmtPos(it) } ?: "–"}",
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
-                            onClick = { vm.computeProfile() },
-                            enabled = state.pointA != null && state.pointB != null,
-                        ) { Text("Profil") }
+                            onClick = {
+                                vm.setMapMode(MapMode.SURVEY_LINE)
+                                onDismiss()
+                            },
+                        ) { Text("Draw survey line") }
                         AssistChip(onClick = onGeoTiff, label = { Text("GeoTIFF") })
-                        AssistChip(onClick = onGridCsv, label = { Text("Gitter-CSV") })
+                        AssistChip(onClick = onGridCsv, label = { Text("Grid CSV") })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AssistChip(onClick = { vm.clearPoints() }, label = { Text("Punkte löschen") })
-                        AssistChip(onClick = { vm.goHome() }, label = { Text("Start") })
+                        AssistChip(onClick = { vm.clearSurveyPoints() }, label = { Text("Clear line") })
+                        AssistChip(onClick = { vm.goHome() }, label = { Text("Home") })
                     }
                 }
             }
@@ -861,11 +999,14 @@ private fun SurveySheet(
     }
 }
 
-private fun previewMissing(state: AppUiState): String = when {
-    state.sediment == null -> "Für die 2-D-Vorschau fehlen die Meeresbodendaten (GlobSed, einmaliger Download)."
-    state.shot == null -> "Für die 2-D-Vorschau fehlt die Quelle."
-    state.receivers.isEmpty() -> "Für die 2-D-Vorschau fehlen Receiver."
-    else -> "Vorschau wird berechnet …"
+private fun previewMissing(state: AppUiState): String {
+    val hasLine = state.surveyPointA != null && state.surveyPointB != null
+    return when {
+        state.fdtdSliceNote != null -> state.fdtdSliceNote!!
+        !hasLine && state.shot == null && state.receivers.isEmpty() ->
+            "Draw a survey line or place a source and receivers to preview a section."
+        else -> "Preview is being calculated …"
+    }
 }
 
 private fun planChips(sl: FdtdSlice): String {
@@ -1151,6 +1292,7 @@ private fun SectionEditor(
                 }
                 Text("2D-Schnitt", style = MaterialTheme.typography.headlineMedium)
                 val note = curState.fdtdSliceNote
+                val hasLine = curState.surveyPointA != null && curState.surveyPointB != null
                 when {
                     note != null -> {
                         Text(
@@ -1166,23 +1308,26 @@ private fun SectionEditor(
                         )
                         FilledTonalButton(
                             onClick = {
-                                curVm.setFdtdMode(
-                                    if (curState.pointA == null) FdtdPlacementMode.MAP else FdtdPlacementMode.AB
+                                curVm.setMapMode(
+                                    if (curState.surveyPointA == null) MapMode.SURVEY else MapMode.SURVEY_LINE
                                 )
                             },
                         ) {
-                            Text(if (curState.pointA == null) "In der Karte ansehen" else "Linie ansehen")
+                            Text(if (curState.surveyPointA == null) "Open survey map" else "Edit survey line")
                         }
                     }
-                    curState.pointA == null && curState.shot == null && curState.receivers.isEmpty() -> {
+                    !hasLine && curState.shot == null && curState.receivers.isEmpty() -> {
                         Text(
-                            "Punkt A tippen, Punkt B tippen: schon erscheint der Schnitt. Und das auch ohne geladenen Meeresboden.",
+                            "Draw a survey line or place a source and receivers. Sediment is only required for export.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                        Button(onClick = { curVm.setFdtdMode(FdtdPlacementMode.AB) }) {
-                            Text("Linie zeichnen")
+                        Button(onClick = { curVm.setMapMode(MapMode.SURVEY_LINE) }) {
+                            Text("Draw survey line")
+                        }
+                        TextButton(onClick = { curVm.setMapMode(MapMode.SURVEY) }) {
+                            Text("Place source and receivers")
                         }
                     }
                     else -> {
@@ -1304,7 +1449,8 @@ private fun SectionEditor(
                                     is EditTarget.Shot -> onEditShot()
                                     is EditTarget.Rec -> onEditReceiver(target.index)
                                     // line ends have no editor sheet
-                                    is EditTarget.PointA, is EditTarget.PointB -> {}
+                                    is EditTarget.PointA, is EditTarget.PointB,
+                                    is EditTarget.SurveyPointA, is EditTarget.SurveyPointB -> {}
                                 }
                             }
                             break
@@ -1317,9 +1463,9 @@ private fun SectionEditor(
                             when (target) {
                                 is EditTarget.Shot -> curVm.moveShot(lon, lat, zM)
                                 is EditTarget.Rec -> curVm.moveReceiver(target.index, lon, lat, zM)
-                                // dragging a line end inside the section: move it in the map too
-                                is EditTarget.PointA -> curVm.movePoint(0, lon, lat)
-                                is EditTarget.PointB -> curVm.movePoint(1, lon, lat)
+                                is EditTarget.PointA, is EditTarget.PointB -> {}
+                                is EditTarget.SurveyPointA -> curVm.moveSurveyPoint(0, lon, lat)
+                                is EditTarget.SurveyPointB -> curVm.moveSurveyPoint(1, lon, lat)
                             }
                         }
                         dragPos = change.position
