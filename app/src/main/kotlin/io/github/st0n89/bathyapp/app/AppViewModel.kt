@@ -48,7 +48,7 @@ sealed interface AppScreen {
     data object Profile : AppScreen
 }
 
-enum class FdtdPlacementMode { MAP, AB, SECTION }
+enum class MapMode { NAVIGATE, PROFILE, SURVEY, SURVEY_LINE, SECTION }
 
 data class AppUiState(
     val screen: AppScreen = AppScreen.Home,
@@ -70,11 +70,15 @@ data class AppUiState(
     val gebcoInfo: String? = null,
     /** Optional online high-resolution satellite layer on the globe (ESRI World Imagery). */
     val satelliteOnline: Boolean = false,
+    /** Depth-profile draft. Independent from the seismic survey line. */
     val pointA: DoubleArray? = null,
     val pointB: DoubleArray? = null,
     val profile: List<ProfilePoint>? = null,
     val profileStats: ProfileStats? = null,
-    val fdtdMode: FdtdPlacementMode = FdtdPlacementMode.MAP,
+    /** Seismic survey-line draft. Copied explicitly from a profile when requested. */
+    val surveyPointA: DoubleArray? = null,
+    val surveyPointB: DoubleArray? = null,
+    val mapMode: MapMode = MapMode.NAVIGATE,
     /** GlobSed v3 sediment thickness, loaded once via "Meeresboden". */
     val sediment: SedGrid? = null,
     val bottomLoading: Boolean = false,
@@ -215,6 +219,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun goToMap() = update { if (it.grid != null) it.copy(screen = AppScreen.Map, error = null) else it }
 
+    /** Starts a task immediately when a grid exists, otherwise after the next grid load. */
+    fun startTool(mode: MapMode) {
+        val hasGrid = _state.value.grid != null
+        update {
+            it.copy(
+                mapMode = mode,
+                screen = if (hasGrid) AppScreen.Map else AppScreen.Home,
+                error = null,
+            )
+        }
+        if (mode == MapMode.SECTION) scheduleFdtdSliceUpdate(0L)
+    }
+
     /**
      * Moves the selection bbox centre to (lat, lon), keeping the current
      * lon/lat spans (used by the globe picker: tap sets the region).
@@ -284,27 +301,64 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when {
             st.pointA == null -> st.copy(pointA = doubleArrayOf(lon, lat), profile = null, profileStats = null)
             st.pointB == null -> st.copy(pointB = doubleArrayOf(lon, lat), profile = null, profileStats = null)
-            // A and B set: the next tap starts a new line
             else -> st.copy(pointA = doubleArrayOf(lon, lat), pointB = null, profile = null, profileStats = null)
         }
-    }.also {
-        // the A-B pair doubles as the survey line for the 2-D section
-        scheduleFdtdSliceUpdate(0L)
     }
 
-    /** Drags an existing line end (index 0 = A, 1 = B); ignored if not set. */
+    /** Starts a new profile drag with A at the touch point. */
+    fun startProfileLine(lon: Double, lat: Double) = update {
+        it.copy(
+            pointA = doubleArrayOf(lon, lat),
+            pointB = null,
+            profile = null,
+            profileStats = null,
+        )
+    }
+
+    /** Updates B during a profile drag, or creates A if no draft exists. */
+    fun updateProfileLineEnd(lon: Double, lat: Double) = update { st ->
+        if (st.pointA == null) {
+            st.copy(pointA = doubleArrayOf(lon, lat), pointB = null, profile = null, profileStats = null)
+        } else {
+            st.copy(pointB = doubleArrayOf(lon, lat), profile = null, profileStats = null)
+        }
+    }
+
+    /** Drags an existing profile-line end (index 0 = A, 1 = B). */
     fun movePoint(index: Int, lon: Double, lat: Double) = update { st ->
         when {
             index == 0 && st.pointA != null -> st.copy(pointA = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)), profile = null, profileStats = null)
             index == 1 && st.pointB != null -> st.copy(pointB = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)), profile = null, profileStats = null)
             else -> st
         }
-    }.also {
-        scheduleFdtdSliceUpdate(0L)
     }
 
     fun clearPoints() {
         update { it.copy(pointA = null, pointB = null, profile = null, profileStats = null) }
+    }
+
+    fun setSurveyPoint(lon: Double, lat: Double) = update { st ->
+        when {
+            st.surveyPointA == null -> st.copy(surveyPointA = doubleArrayOf(lon, lat))
+            st.surveyPointB == null -> st.copy(surveyPointB = doubleArrayOf(lon, lat))
+            else -> st.copy(surveyPointA = doubleArrayOf(lon, lat), surveyPointB = null)
+        }
+    }.also {
+        scheduleFdtdSliceUpdate(0L)
+    }
+
+    fun moveSurveyPoint(index: Int, lon: Double, lat: Double) = update { st ->
+        when {
+            index == 0 && st.surveyPointA != null -> st.copy(surveyPointA = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)))
+            index == 1 && st.surveyPointB != null -> st.copy(surveyPointB = doubleArrayOf(GlobeMath.normLon(lon), GlobeMath.normLat(lat)))
+            else -> st
+        }
+    }.also {
+        scheduleFdtdSliceUpdate(0L)
+    }
+
+    fun clearSurveyPoints() {
+        update { it.copy(surveyPointA = null, surveyPointB = null) }
         scheduleFdtdSliceUpdate(0L)
     }
 
@@ -369,6 +423,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(
                     loading = false, loadingNote = null, grid = grid, gridNote = note,
                     screen = AppScreen.Map, pointA = null, pointB = null,
+                    surveyPointA = null, surveyPointB = null,
                     profile = null, profileStats = null, fdtdSlice = null, fdtdSliceNote = null,
                 )
                 // schedule unconditionally: the internal guard knows whether anything is placed
@@ -560,7 +615,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var fdtdResult: FdtdExportResult? = null
 
-    fun setFdtdMode(m: FdtdPlacementMode) = update { it.copy(fdtdMode = m, error = null) }
+    fun setMapMode(mode: MapMode) {
+        update { it.copy(mapMode = mode, error = null) }
+        if (mode == MapMode.SECTION) scheduleFdtdSliceUpdate(0L)
+    }
 
     /** Water depth [m] at (lon, lat); 0 outside the grid or on land. */
     fun waterDepthAt(lon: Double, lat: Double): Double {
@@ -715,23 +773,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var sliceJob: Job? = null
 
-    /**
-     * The A-B profile points doubled as survey line for the 2-D section.
-     * Null until both points are placed: then the slice follows A -> B,
-     * otherwise it spans shot -> farthest receiver.
-     */
+    /** The independent seismic survey line, or null when it is incomplete. */
     fun surveyLine(): FdtdLine? {
-        val a = _state.value.pointA ?: return null
-        val b = _state.value.pointB ?: return null
+        val a = _state.value.surveyPointA ?: return null
+        val b = _state.value.surveyPointB ?: return null
         return FdtdLine(a[0], a[1], b[0], b[1])
+    }
+
+    /** Copies the depth-profile line into the survey draft only on explicit request. */
+    fun useProfileLineForSurvey(): Boolean {
+        val st = _state.value
+        val a = st.pointA ?: return false
+        val b = st.pointB ?: return false
+        update {
+            it.copy(
+                surveyPointA = doubleArrayOf(a[0], a[1]),
+                surveyPointB = doubleArrayOf(b[0], b[1]),
+                screen = AppScreen.Map,
+                mapMode = MapMode.SECTION,
+                error = null,
+            )
+        }
+        scheduleFdtdSliceUpdate(0L)
+        return true
     }
 
     /**
      * Debounced recompute of the 2-D slice preview after any survey change
-     * (placement, drag, depth slider, GlobSed load, A-B line edit). With an
-     * A-B line set it also previews the empty line before anything is
-     * placed. Cheap: samples the corridor at export resolution and never
-     * writes env/source text.
+     * (placement, drag, depth slider, GlobSed load, survey-line edit). With a
+     * survey line set it also previews the empty line before anything is
+     * placed. Depth-profile edits never trigger this work.
      */
     private fun scheduleFdtdSliceUpdate(delayMs: Long = 250L) {
         sliceJob?.cancel()

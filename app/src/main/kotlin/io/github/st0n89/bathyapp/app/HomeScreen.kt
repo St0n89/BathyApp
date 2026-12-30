@@ -831,6 +831,24 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Text("Start a task", style = MaterialTheme.typography.titleMedium)
+            Button(
+                onClick = { vm.startTool(MapMode.PROFILE) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (state.grid == null) "Depth profile: choose area" else "Depth profile")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.startTool(MapMode.SECTION) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("2D seismic section") }
+                OutlinedButton(
+                    onClick = { vm.startTool(MapMode.NAVIGATE) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Explore bathymetry") }
+            }
+            Text("Data and area settings", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = state.source == DataSource.EMODNET,
@@ -959,7 +977,7 @@ fun HomeScreen(vm: AppViewModel, state: AppUiState) {
                 ) { Text("Gitter laden") }
                 OutlinedButton(onClick = { showCoords = true }) { Text("Koordinaten") }
                 if (state.grid != null) {
-                    OutlinedButton(onClick = { vm.goToMap() }) { Text("Karte") }
+                    OutlinedButton(onClick = { vm.startTool(MapMode.NAVIGATE) }) { Text("Explore") }
                 }
             }
             Spacer(Modifier.height(10.dp))

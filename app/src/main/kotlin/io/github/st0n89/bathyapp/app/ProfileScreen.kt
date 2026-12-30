@@ -56,7 +56,21 @@ fun ProfileScreen(vm: AppViewModel, state: AppUiState) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Tiefenprofil", style = MaterialTheme.typography.titleLarge)
+        Text("Depth profile", style = MaterialTheme.typography.titleLarge)
+        Text(
+            state.gridNote ?: "Bathymetry grid",
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 2,
+        )
+        val a = state.pointA
+        val b = state.pointB
+        if (a != null && b != null) {
+            Text(
+                "A: %.5f°, %.5f°   B: %.5f°, %.5f°".format(a[0], a[1], b[0], b[1]),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+        Text("Grid width: ${state.widthPx} px", style = MaterialTheme.typography.labelSmall)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -66,11 +80,11 @@ fun ProfileScreen(vm: AppViewModel, state: AppUiState) {
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                Stat("Länge", "%.1f km".format(st.lengthKm))
-                Stat("Tiefster", "%.0f m".format(st.minElevation))
-                Stat("Höchster", "%.0f m".format(st.maxElevation))
-                Stat("Mittel", "%.0f m".format(st.meanElevation))
-                Stat("Punkte", "${st.nValid}")
+                Stat("Length", "%.1f km".format(st.lengthKm))
+                Stat("Min elevation", "%.0f m".format(st.minElevation))
+                Stat("Max elevation", "%.0f m".format(st.maxElevation))
+                Stat("Mean", "%.0f m".format(st.meanElevation))
+                Stat("Points", "${st.nValid}")
             }
         }
 
@@ -159,12 +173,12 @@ fun ProfileScreen(vm: AppViewModel, state: AppUiState) {
                 textAlign = android.graphics.Paint.Align.LEFT
                 textSize = 10.dp.toPx()
             }
-            drawContext.canvas.nativeCanvas.drawText("Tiefe [m]", ml, mt - 4.dp.toPx(), titlePaint)
+            drawContext.canvas.nativeCanvas.drawText("Elevation [m]", ml, mt - 4.dp.toPx(), titlePaint)
             val rightTitlePaint = android.graphics.Paint(labelPaint).apply {
                 textAlign = android.graphics.Paint.Align.RIGHT
                 textSize = 10.dp.toPx()
             }
-            drawContext.canvas.nativeCanvas.drawText("Distanz [km]", ml + w, yBase, rightTitlePaint)
+            drawContext.canvas.nativeCanvas.drawText("Distance [km]", ml + w, yBase, rightTitlePaint)
 
             // ---- water fill (profile clamped to 0) ----
             val water = Path().apply {
@@ -196,8 +210,24 @@ fun ProfileScreen(vm: AppViewModel, state: AppUiState) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { csvLauncher.launch("bathyapp_profil.csv") }) { Text("Profil-CSV") }
-            OutlinedButton(onClick = { vm.goToMap() }) { Text("← Karte") }
+            OutlinedButton(
+                onClick = { vm.startTool(MapMode.PROFILE) },
+                modifier = Modifier.weight(1f),
+            ) { Text("Edit line") }
+            OutlinedButton(
+                onClick = { vm.startTool(MapMode.NAVIGATE) },
+                modifier = Modifier.weight(1f),
+            ) { Text("Map") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { csvLauncher.launch("bathyapp_profile.csv") },
+                modifier = Modifier.weight(1f),
+            ) { Text("CSV") }
+            OutlinedButton(
+                onClick = { vm.useProfileLineForSurvey() },
+                modifier = Modifier.weight(1f),
+            ) { Text("Use line for survey") }
         }
         Spacer(Modifier.height(8.dp))
     }
